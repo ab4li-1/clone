@@ -1,0 +1,587 @@
+-- F3X Character Cloner (Fixed GUI Parent + Locked Anchor + Fast ~10 Clones in ~10s)
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local LocalPlayer = Players.LocalPlayer
+
+local function getSafeGuiParent()
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then
+			return hui
+		end
+	end
+
+	local okCore, core = pcall(function()
+		return CoreGui
+	end)
+	if okCore and core then
+		local testFolder = Instance.new("Folder")
+		local canUseCore = pcall(function()
+			testFolder.Parent = core
+			testFolder:Destroy()
+		end)
+		if canUseCore then
+			return core
+		end
+	end
+
+	local pg = LocalPlayer and (LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10))
+	return pg
+end
+
+local parentGui = getSafeGuiParent()
+if not parentGui then
+	warn("نتونستم محیط مناسب برای ساخت GUI پیدا کنم.")
+	return
+end
+
+local oldGui = parentGui:FindFirstChild("F3XIdClonerPanel")
+if oldGui then
+	pcall(function() oldGui:Destroy() end)
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "F3XIdClonerPanel"
+ScreenGui.Enabled = true
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.DisplayOrder = 999999
+ScreenGui.Parent = parentGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 260, 0, 292)
+MainFrame.Position = UDim2.new(0.06, 0, 0.25, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Visible = true
+MainFrame.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 8)
+MainCorner.Parent = MainFrame
+
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 36)
+Header.BackgroundColor3 = Color3.fromRGB(34, 34, 44)
+Header.BorderSizePixel = 0
+Header.Parent = MainFrame
+
+local HeaderCorner = Instance.new("UICorner")
+HeaderCorner.CornerRadius = UDim.new(0, 8)
+HeaderCorner.Parent = Header
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -40, 1, 0)
+Title.Position = UDim2.new(0, 10, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "⚡ F3X Fast Lock Cloner"
+Title.TextColor3 = Color3.fromRGB(255, 205, 0)
+Title.TextSize = 14
+Title.Font = Enum.Font.SourceSansBold
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Header
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 26, 0, 26)
+CloseBtn.Position = UDim2.new(1, -31, 0, 5)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(185, 45, 45)
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Text = "X"
+CloseBtn.TextSize = 13
+CloseBtn.Font = Enum.Font.SourceSansBold
+CloseBtn.Parent = Header
+
+local CloseCorner = Instance.new("UICorner")
+CloseCorner.CornerRadius = UDim.new(0, 5)
+CloseCorner.Parent = CloseBtn
+
+local autoEnabled = false
+local activeWorkers = 0
+local maxConcurrentClones = 3
+local spawnedParts = {}
+local cloneIndex = 0
+local lockedAnchorCF = nil
+
+CloseBtn.MouseButton1Click:Connect(function()
+	autoEnabled = false
+	lockedAnchorCF = nil
+	ScreenGui:Destroy()
+end)
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(0.9, 0, 0, 32)
+StatusLabel.Position = UDim2.new(0.05, 0, 0, 40)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.TextWrapped = true
+StatusLabel.Text = "وضعیت: آماده (نقطه قفل نشده)"
+StatusLabel.TextColor3 = Color3.fromRGB(210, 210, 220)
+StatusLabel.TextSize = 11
+StatusLabel.Font = Enum.Font.SourceSans
+StatusLabel.Parent = MainFrame
+
+local InputBox = Instance.new("TextBox")
+InputBox.Size = UDim2.new(0.9, 0, 0, 32)
+InputBox.Position = UDim2.new(0.05, 0, 0, 76)
+InputBox.BackgroundColor3 = Color3.fromRGB(36, 36, 48)
+InputBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+InputBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 170)
+InputBox.PlaceholderText = "ID یا اسم (خالی = خودت)"
+InputBox.Text = ""
+InputBox.TextSize = 12
+InputBox.Font = Enum.Font.SourceSans
+InputBox.ClearTextOnFocus = false
+InputBox.Parent = MainFrame
+
+local InputCorner = Instance.new("UICorner")
+InputCorner.CornerRadius = UDim.new(0, 6)
+InputCorner.Parent = InputBox
+
+local function findF3XEndpoint()
+	local char = LocalPlayer.Character
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+
+	local function checkTool(tool)
+		if tool and tool:IsA("Tool") then
+			local sync = tool:FindFirstChild("SyncAPI")
+			if sync then
+				local ep = sync:FindFirstChild("ServerEndpoint")
+				if ep and (ep:IsA("RemoteFunction") or ep:IsA("RemoteEvent")) then
+					return ep
+				end
+			end
+			for _, desc in ipairs(tool:GetDescendants()) do
+				if desc.Name == "ServerEndpoint" and (desc:IsA("RemoteFunction") or desc:IsA("RemoteEvent")) then
+					return desc
+				end
+			end
+		end
+		return nil
+	end
+
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			local ep = checkTool(item)
+			if ep then return ep end
+		end
+	end
+
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			local ep = checkTool(item)
+			if ep then
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if hum then
+					pcall(function() hum:EquipTool(item) end)
+					task.wait(0.1)
+				end
+				return ep
+			end
+		end
+	end
+
+	return nil
+end
+
+local function callF3X(ep, ...)
+	if not ep then return nil end
+	if ep:IsA("RemoteFunction") then
+		local ok, res = pcall(function(...)
+			return ep:InvokeServer(...)
+		end, ...)
+		return ok and res or nil
+	elseif ep:IsA("RemoteEvent") then
+		local ok = pcall(function(...)
+			ep:FireServer(...)
+		end, ...)
+		return ok and true or nil
+	end
+	return nil
+end
+
+local function resolveTarget(rawText)
+	local cleaned = rawText:gsub("^%s+", ""):gsub("%s+$", "")
+	if cleaned == "" then
+		return LocalPlayer.UserId, LocalPlayer.Name, LocalPlayer.Character
+	end
+
+	local lower = cleaned:lower()
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local nameMatch = plr.Name:lower():find(lower, 1, true)
+		local dispMatch = plr.DisplayName:lower():find(lower, 1, true)
+		local idMatch = tostring(plr.UserId):find(cleaned, 1, true)
+		if nameMatch or dispMatch or idMatch then
+			return plr.UserId, plr.Name, plr.Character
+		end
+	end
+
+	local numId = tonumber(cleaned)
+	if numId and numId > 0 then
+		local uid = math.floor(numId)
+		local uname = tostring(uid)
+		pcall(function()
+			uname = Players:GetNameFromUserIdAsync(uid)
+		end)
+		return uid, uname, nil
+	end
+
+	local foundId = nil
+	pcall(function()
+		foundId = Players:GetUserIdFromNameAsync(cleaned)
+	end)
+	if foundId and tonumber(foundId) then
+		return tonumber(foundId), cleaned, nil
+	end
+
+	return nil, nil, nil
+end
+
+local function ensureLockedAnchor()
+	if lockedAnchorCF then
+		return lockedAnchorCF
+	end
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if myRoot then
+		lockedAnchorCF = myRoot.CFrame
+		return lockedAnchorCF
+	end
+	return nil
+end
+
+local function getLockedBehindCFrame(anchorCF, sourceRoot, sourceCF, index)
+	local relCF = sourceRoot.CFrame:ToObjectSpace(sourceCF)
+	local row = math.floor(index / 5)
+	local col = (index % 5) - 2
+	local backDist = 5.5 + (row * 3.8)
+	local sideOffset = col * 3.4
+
+	local behindCenter = anchorCF * CFrame.new(sideOffset, 0, backDist)
+	return behindCenter * relCF
+end
+
+local function buildPartSync(ep, objCF, size, color, material, transparency, name, sourceModel, shirtTex, pantsTex)
+	local part = callF3X(ep, "CreatePart", "Normal", objCF, workspace)
+	if not part then return nil end
+
+	table.insert(spawnedParts, part)
+
+	callF3X(ep, "SyncAnchor", {{Part = part, Anchored = true}})
+	callF3X(ep, "SyncResize", {{Part = part, CFrame = objCF, Size = size}})
+	callF3X(ep, "SyncMove", {{Part = part, CFrame = objCF}})
+	callF3X(ep, "SyncColor", {{Part = part, Color = color, UnionColoring = false}})
+	callF3X(ep, "SyncMaterial", {{Part = part, Material = material, Transparency = transparency}})
+
+	if name == "Head" then
+		callF3X(ep, "CreateMeshes", {{Part = part}})
+		callF3X(ep, "SyncMesh", {{Part = part, MeshType = Enum.MeshType.Head, Scale = Vector3.new(1.25, 1.25, 1.25)}})
+
+		local face = sourceModel and sourceModel:FindFirstChild("Head") and sourceModel.Head:FindFirstChildOfClass("Decal")
+		if face and face.Texture ~= "" then
+			callF3X(ep, "CreateTextures", {{Part = part, Face = Enum.NormalId.Front, TextureType = "Decal"}})
+			callF3X(ep, "SyncTexture", {{Part = part, Face = Enum.NormalId.Front, TextureType = "Decal", Texture = face.Texture}})
+		end
+	end
+
+	if shirtTex ~= "" and (name == "Torso" or name:find("Arm") or name == "UpperTorso") then
+		for _, f in ipairs({Enum.NormalId.Front, Enum.NormalId.Back, Enum.NormalId.Left, Enum.NormalId.Right}) do
+			callF3X(ep, "CreateTextures", {{Part = part, Face = f, TextureType = "Decal"}})
+			callF3X(ep, "SyncTexture", {{Part = part, Face = f, TextureType = "Decal", Texture = shirtTex}})
+		end
+	end
+
+	if pantsTex ~= "" and (name:find("Leg") or name == "LowerTorso") then
+		for _, f in ipairs({Enum.NormalId.Front, Enum.NormalId.Back, Enum.NormalId.Left, Enum.NormalId.Right}) do
+			callF3X(ep, "CreateTextures", {{Part = part, Face = f, TextureType = "Decal"}})
+			callF3X(ep, "SyncTexture", {{Part = part, Face = f, TextureType = "Decal", Texture = pantsTex}})
+		end
+	end
+
+	return part
+end
+
+local function spawnSingleCloneFast()
+	if activeWorkers >= maxConcurrentClones then return end
+	activeWorkers += 1
+
+	local okRun, errMsg = pcall(function()
+		local ep = findF3XEndpoint()
+		if not ep then
+			StatusLabel.Text = "❌ ابزار F3X پیدا نشد!"
+			StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+			return
+		end
+
+		local anchor = ensureLockedAnchor()
+		if not anchor then
+			StatusLabel.Text = "❌ کاراکتر برای قفل کردن پیدا نشد!"
+			StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+			return
+		end
+
+		local targetId, targetName, liveChar = resolveTarget(InputBox.Text)
+		if not targetId then
+			StatusLabel.Text = "❌ این ID یا اسم پیدا نشد!"
+			StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+			return
+		end
+
+		local sourceModel = nil
+		local tempModel = nil
+
+		if liveChar and liveChar:FindFirstChild("HumanoidRootPart") and targetId == LocalPlayer.UserId then
+			sourceModel = liveChar
+		else
+			local okModel, built = pcall(function()
+				return Players:CreateHumanoidModelFromUserId(targetId)
+			end)
+			if okModel and built and built:FindFirstChild("HumanoidRootPart") then
+				sourceModel = built
+				tempModel = built
+			elseif liveChar and liveChar:FindFirstChild("HumanoidRootPart") then
+				sourceModel = liveChar
+			end
+		end
+
+		if not sourceModel then
+			StatusLabel.Text = "❌ نتونستم مدل این ID رو بیارم!"
+			StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+			return
+		end
+
+		local sourceRoot = sourceModel:FindFirstChild("HumanoidRootPart")
+		local shirt = sourceModel:FindFirstChildOfClass("Shirt")
+		local pants = sourceModel:FindFirstChildOfClass("Pants")
+		local shirtTex = shirt and shirt.ShirtTemplate or ""
+		local pantsTex = pants and pants.PantsTemplate or ""
+
+		local currentIdx = cloneIndex
+		cloneIndex += 1
+
+		StatusLabel.Text = "⚡ ساخت #" .. tostring(currentIdx + 1) .. " (" .. tostring(targetName) .. ")"
+		StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 60)
+
+		local tasks = {}
+		local builtCount = 0
+
+		for _, obj in ipairs(sourceModel:GetChildren()) do
+			if obj:IsA("BasePart") and obj.Name ~= "HumanoidRootPart" and obj.Transparency < 0.95 then
+				local targetCF = getLockedBehindCFrame(anchor, sourceRoot, obj.CFrame, currentIdx)
+				local size = obj.Size
+				local color = obj.Color
+				local mat = obj.Material
+				local trans = obj.Transparency
+				local objName = obj.Name
+
+				table.insert(tasks, function()
+					local p = buildPartSync(ep, targetCF, size, color, mat, trans, objName, sourceModel, shirtTex, pantsTex)
+					if p then builtCount += 1 end
+				end)
+			elseif obj:IsA("Accessory") then
+				local handle = obj:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") then
+					local targetCF = getLockedBehindCFrame(anchor, sourceRoot, handle.CFrame, currentIdx)
+					local size = handle.Size
+					local color = handle.Color
+					local mat = handle.Material
+					local trans = handle.Transparency
+					local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+					local meshData = mesh and {
+						MeshType = Enum.MeshType.FileMesh,
+						MeshId = mesh.MeshId,
+						TextureId = mesh.TextureId,
+						Scale = mesh.Scale
+					} or nil
+
+					table.insert(tasks, function()
+						local accPart = callF3X(ep, "CreatePart", "Normal", targetCF, workspace)
+						if accPart then
+							builtCount += 1
+							table.insert(spawnedParts, accPart)
+							callF3X(ep, "SyncAnchor", {{Part = accPart, Anchored = true}})
+							callF3X(ep, "SyncResize", {{Part = accPart, CFrame = targetCF, Size = size}})
+							callF3X(ep, "SyncMove", {{Part = accPart, CFrame = targetCF}})
+							callF3X(ep, "SyncColor", {{Part = accPart, Color = color, UnionColoring = false}})
+							callF3X(ep, "SyncMaterial", {{Part = accPart, Material = mat, Transparency = trans}})
+
+							if meshData then
+								callF3X(ep, "CreateMeshes", {{Part = accPart}})
+								meshData.Part = accPart
+								callF3X(ep, "SyncMesh", {meshData})
+							end
+						end
+					end)
+				end
+			end
+		end
+
+		local remaining = #tasks
+		if remaining > 0 then
+			local doneEvent = Instance.new("BindableEvent")
+			for _, fn in ipairs(tasks) do
+				task.spawn(function()
+					pcall(fn)
+					remaining -= 1
+					if remaining <= 0 then
+						doneEvent:Fire()
+					end
+				end)
+			end
+			doneEvent.Event:Wait()
+			doneEvent:Destroy()
+		end
+
+		if tempModel then
+			pcall(function() tempModel:Destroy() end)
+		end
+
+		if builtCount > 0 then
+			StatusLabel.Text = "✅ کلون #" .. tostring(currentIdx + 1) .. " ساخته شد (قفل فعال)"
+			StatusLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
+		else
+			StatusLabel.Text = "⚠️ قطعه ساخته نشد (محدودیت F3X بازی)"
+			StatusLabel.TextColor3 = Color3.fromRGB(255, 165, 60)
+		end
+	end)
+
+	activeWorkers -= 1
+
+	if not okRun then
+		StatusLabel.Text = "❌ خطا در اجرا: " .. tostring(errMsg)
+		StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+	end
+end
+
+local function deleteSpawnedClones()
+	if #spawnedParts == 0 then
+		lockedAnchorCF = nil
+		cloneIndex = 0
+		StatusLabel.Text = "ℹ️ چیزی برای حذف نیست (قفل آزاد شد)"
+		StatusLabel.TextColor3 = Color3.fromRGB(180, 180, 195)
+		return
+	end
+
+	local ep = findF3XEndpoint()
+	if not ep then
+		StatusLabel.Text = "❌ ابزار F3X پیدا نشد!"
+		StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+		return
+	end
+
+	callF3X(ep, "Remove", spawnedParts)
+	spawnedParts = {}
+	cloneIndex = 0
+	lockedAnchorCF = nil
+	StatusLabel.Text = "🗑️ همه‌ی کپی‌ها حذف و قفل آزاد شد!"
+	StatusLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
+end
+
+local SpawnBtn = Instance.new("TextButton")
+SpawnBtn.Size = UDim2.new(0.9, 0, 0, 36)
+SpawnBtn.Position = UDim2.new(0.05, 0, 0, 114)
+SpawnBtn.BackgroundColor3 = Color3.fromRGB(0, 135, 225)
+SpawnBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SpawnBtn.Text = "👤 ساخت یک کلون (نقطه قفل)"
+SpawnBtn.TextSize = 13
+SpawnBtn.Font = Enum.Font.SourceSansBold
+SpawnBtn.Parent = MainFrame
+
+local SpawnCorner = Instance.new("UICorner")
+SpawnCorner.CornerRadius = UDim.new(0, 6)
+SpawnCorner.Parent = SpawnBtn
+
+local AutoBtn = Instance.new("TextButton")
+AutoBtn.Size = UDim2.new(0.9, 0, 0, 36)
+AutoBtn.Position = UDim2.new(0.05, 0, 0, 156)
+AutoBtn.BackgroundColor3 = Color3.fromRGB(55, 58, 72)
+AutoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoBtn.Text = "⚡ اتوکلیکر سریع: خاموش"
+AutoBtn.TextSize = 13
+AutoBtn.Font = Enum.Font.SourceSansBold
+AutoBtn.Parent = MainFrame
+
+local AutoCorner = Instance.new("UICorner")
+AutoCorner.CornerRadius = UDim.new(0, 6)
+AutoCorner.Parent = AutoBtn
+
+local RelockBtn = Instance.new("TextButton")
+RelockBtn.Size = UDim2.new(0.9, 0, 0, 32)
+RelockBtn.Position = UDim2.new(0.05, 0, 0, 198)
+RelockBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 185)
+RelockBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+RelockBtn.Text = "🔒 قفل مجدد نقطه روی جای فعلی"
+RelockBtn.TextSize = 12
+RelockBtn.Font = Enum.Font.SourceSansBold
+RelockBtn.Parent = MainFrame
+
+local RelockCorner = Instance.new("UICorner")
+RelockCorner.CornerRadius = UDim.new(0, 6)
+RelockCorner.Parent = RelockBtn
+
+local function updateAutoButton()
+	if autoEnabled then
+		AutoBtn.Text = "⚡ اتوکلیکر سریع: روشن (~10 در 10s)"
+		AutoBtn.BackgroundColor3 = Color3.fromRGB(35, 165, 85)
+	else
+		AutoBtn.Text = "⚡ اتوکلیکر سریع: خاموش"
+		AutoBtn.BackgroundColor3 = Color3.fromRGB(55, 58, 72)
+	end
+end
+
+AutoBtn.MouseButton1Click:Connect(function()
+	autoEnabled = not autoEnabled
+	if autoEnabled then
+		lockedAnchorCF = nil
+		ensureLockedAnchor()
+	end
+	updateAutoButton()
+
+	if autoEnabled then
+		task.spawn(function()
+			while autoEnabled and ScreenGui.Parent do
+				if activeWorkers < maxConcurrentClones then
+					task.spawn(spawnSingleCloneFast)
+				end
+				task.wait(0.95)
+			end
+		end)
+	end
+end)
+
+RelockBtn.MouseButton1Click:Connect(function()
+	lockedAnchorCF = nil
+	if ensureLockedAnchor() then
+		StatusLabel.Text = "🔒 نقطه شروع روی جای جدید قفل شد!"
+		StatusLabel.TextColor3 = Color3.fromRGB(170, 140, 255)
+	else
+		StatusLabel.Text = "❌ کاراکتر پیدا نشد!"
+		StatusLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+	end
+end)
+
+SpawnBtn.MouseButton1Click:Connect(function()
+	task.spawn(spawnSingleCloneFast)
+end)
+
+local DeleteBtn = Instance.new("TextButton")
+DeleteBtn.Size = UDim2.new(0.9, 0, 0, 36)
+DeleteBtn.Position = UDim2.new(0.05, 0, 0, 236)
+DeleteBtn.BackgroundColor3 = Color3.fromRGB(195, 50, 50)
+DeleteBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+DeleteBtn.Text = "🗑️ حذف همه و آزاد کردن قفل"
+DeleteBtn.TextSize = 13
+DeleteBtn.Font = Enum.Font.SourceSansBold
+DeleteBtn.Parent = MainFrame
+
+local DeleteCorner = Instance.new("UICorner")
+DeleteCorner.CornerRadius = UDim.new(0, 6)
+DeleteCorner.Parent = DeleteBtn
+
+DeleteBtn.MouseButton1Click:Connect(function()
+	autoEnabled = false
+	updateAutoButton()
+	deleteSpawnedClones()
+end)
